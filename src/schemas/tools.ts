@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// --- Context & Prompt Management ---
+// --- Prompt Management ---
 
 export const PushPromptSchema = z.object({
   project_id: z.string().min(1).max(100).describe("Project identifier (e.g. 'webapp-v2')"),
@@ -49,7 +49,7 @@ export const SendToSessionSchema = z.object({
   press_enter: z.boolean().default(true).describe("Press Enter after sending"),
 }).strict();
 
-// --- Project Context Sync ---
+// --- Project Context ---
 
 export const ProjectContextSchema = z.object({
   description: z.string().describe("Project description"),
@@ -99,7 +99,7 @@ export const ListDirSchema = z.object({
   pattern: z.string().optional().describe("Glob-style filter (e.g. '*.ts')"),
 }).strict();
 
-// --- Workflow Orchestration ---
+// --- Workflow ---
 
 export const DispatchWorkflowSchema = z.object({
   project_id: z.string().min(1).describe("Project identifier"),

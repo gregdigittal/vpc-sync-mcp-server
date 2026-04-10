@@ -1,14 +1,32 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import express from "express";
-import { DEFAULT_PORT, DEFAULT_BIND, API_KEY, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS } from "./constants.js";
+import {
+  DEFAULT_PORT,
+  DEFAULT_BIND,
+  API_KEY,
+  SERVER_VERSION,
+  RATE_LIMIT_MAX,
+  RATE_LIMIT_WINDOW_MS,
+} from "./constants.js";
 import { closeDb } from "./services/database.js";
 import { registerPromptTools } from "./tools/prompts.js";
 import { registerSessionTools } from "./tools/sessions.js";
 import { registerContextTools } from "./tools/context.js";
 import { registerFileTools } from "./tools/files.js";
 import { registerWorkflowTools } from "./tools/workflow.js";
+import { log } from "./log.js";
+
+// --- Global error handlers ---
+process.on("uncaughtException", (err) => {
+  log("ERROR", `Uncaught exception: ${err.message}\n${err.stack}`);
+});
+process.on("unhandledRejection", (reason) => {
+  log("ERROR", `Unhandled rejection: ${reason}`);
+});
+process.on("exit", (code) => {
+  log("INFO", `Process exit with code ${code}`);
+});
 
 // --- Rate limiter ---
 const requestCounts = new Map<string, { count: number; resetAt: number }>();
@@ -18,7 +36,10 @@ function checkRateLimit(clientIp: string): boolean {
   const entry = requestCounts.get(clientIp);
 
   if (!entry || now > entry.resetAt) {
-    requestCounts.set(clientIp, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    requestCounts.set(clientIp, {
+      count: 1,
+      resetAt: now + RATE_LIMIT_WINDOW_MS,
+    });
     return true;
   }
 
@@ -26,11 +47,14 @@ function checkRateLimit(clientIp: string): boolean {
   return entry.count <= RATE_LIMIT_MAX;
 }
 
-// --- Server setup ---
+// --- Tool count for health endpoint ---
+const TOOL_COUNT = 13;
+
+// --- Server factory ---
 function createServer(): McpServer {
   const server = new McpServer({
     name: "vpc-sync-mcp-server",
-    version: "1.0.0",
+    version: SERVER_VERSION,
   });
 
   registerPromptTools(server);
@@ -47,29 +71,59 @@ async function runHTTP(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: "10mb" }));
 
-  // Track sessions for stateful connections
-  const sessions = new Map<string, { server: McpServer; transport: StreamableHTTPServerTransport }>();
+  // Session tracking
+  const sessions = new Map<
+    string,
+    { server: McpServer; transport: StreamableHTTPServerTransport }
+  >();
 
-  // Health check
-  app.get("/health", (_req, res) => {
-    res.json({ status: "ok", server: "vpc-sync-mcp-server", version: "1.0.0" });
+  // Request logger middleware
+  app.use((req, _res, next) => {
+    const sessionId = req.headers["mcp-session-id"] || "(new)";
+    log(
+      "INFO",
+      `HTTP ${req.method} ${req.path} session=${sessionId} content-type=${req.headers["content-type"] || "-"}`,
+    );
+    next();
   });
 
-  // MCP endpoint - POST (main requests)
-  app.post("/mcp", async (req, res) => {
-    // Auth check
-    if (API_KEY) {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || authHeader !== `Bearer ${API_KEY}`) {
-        res.status(401).json({ error: "Unauthorized. Provide Authorization: Bearer <key>" });
-        return;
-      }
-    }
+  // Health endpoint
+  app.get("/health", (_req, res) => {
+    res.json({
+      status: "ok",
+      server: "vpc-sync-mcp-server",
+      version: SERVER_VERSION,
+      tools: TOOL_COUNT,
+      sessions: sessions.size,
+      uptime: process.uptime(),
+    });
+  });
 
-    // Rate limit
+  // Auth middleware for /mcp
+  function checkAuth(
+    req: express.Request,
+    res: express.Response,
+  ): boolean {
+    if (!API_KEY) return true;
+    const authHeader = req.headers.authorization;
+    if (!authHeader || authHeader !== `Bearer ${API_KEY}`) {
+      log("WARN", `Auth failed from ${req.ip || req.socket.remoteAddress}`);
+      res
+        .status(401)
+        .json({ error: "Unauthorized. Provide Authorization: Bearer <key>" });
+      return false;
+    }
+    return true;
+  }
+
+  // POST /mcp — main request handler
+  app.post("/mcp", async (req, res) => {
+    if (!checkAuth(req, res)) return;
+
     const clientIp = req.ip || req.socket.remoteAddress || "unknown";
     if (!checkRateLimit(clientIp)) {
-      res.status(429).json({ error: "Rate limit exceeded. Max 100 requests per minute." });
+      log("WARN", `Rate limit exceeded for ${clientIp}`);
+      res.status(429).json({ error: "Rate limit exceeded." });
       return;
     }
 
@@ -81,16 +135,16 @@ async function runHTTP(): Promise<void> {
         const session = sessions.get(sessionId)!;
         await session.transport.handleRequest(req, res, req.body);
       } else {
-        // New session - create server and transport
+        // New session — create server + transport
         const server = createServer();
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => crypto.randomUUID(),
-          enableJsonResponse: true,
         });
 
         transport.onclose = () => {
           const sid = transport.sessionId;
           if (sid && sessions.has(sid)) {
+            log("INFO", `Session closed: ${sid}`);
             sessions.delete(sid);
             server.close();
           }
@@ -102,36 +156,44 @@ async function runHTTP(): Promise<void> {
         const sid = transport.sessionId;
         if (sid) {
           sessions.set(sid, { server, transport });
+          log("INFO", `New session created: ${sid}`);
         }
       }
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);
-      console.error("MCP request error:", msg);
+      log("ERROR", `MCP POST error: ${msg}`);
       if (!res.headersSent) {
         res.status(500).json({ error: "Internal server error" });
       }
     }
   });
 
-  // MCP endpoint - GET (SSE stream for notifications)
+  // GET /mcp — SSE stream for server-to-client notifications
   app.get("/mcp", async (req, res) => {
+    if (!checkAuth(req, res)) return;
+
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     if (sessionId && sessions.has(sessionId)) {
       const session = sessions.get(sessionId)!;
       await session.transport.handleRequest(req, res);
     } else {
-      res.status(400).json({ error: "No valid session. Send an initialize request first via POST." });
+      res.status(400).json({
+        error: "No valid session. Send an initialize request first via POST.",
+      });
     }
   });
 
-  // MCP endpoint - DELETE (session cleanup)
+  // DELETE /mcp — session cleanup
   app.delete("/mcp", async (req, res) => {
+    if (!checkAuth(req, res)) return;
+
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     if (sessionId && sessions.has(sessionId)) {
       const session = sessions.get(sessionId)!;
       await session.transport.handleRequest(req, res);
       sessions.delete(sessionId);
       session.server.close();
+      log("INFO", `Session deleted via DELETE: ${sessionId}`);
     } else {
       res.status(200).json({ status: "ok" });
     }
@@ -141,24 +203,28 @@ async function runHTTP(): Promise<void> {
   const bind = process.env.BIND || DEFAULT_BIND;
 
   const httpServer = app.listen(port, bind, () => {
-    console.error(`vpc-sync-mcp-server running on http://${bind}:${port}/mcp`);
-    console.error(`Health check: http://${bind}:${port}/health`);
+    log("INFO", `vpc-sync-mcp-server v${SERVER_VERSION} started`);
+    log("INFO", `Listening on http://${bind}:${port}/mcp`);
+    log("INFO", `Health check: http://${bind}:${port}/health`);
+    log("INFO", `Tools registered: ${TOOL_COUNT}`);
     if (API_KEY) {
-      console.error("Auth: Bearer token required");
+      log("INFO", "Auth: Bearer token required");
     } else {
-      console.error("WARNING: No VPC_SYNC_API_KEY set — running without auth");
+      log("WARN", "No VPC_SYNC_API_KEY set — running WITHOUT auth");
     }
   });
 
+  // Graceful shutdown
   const shutdown = (): void => {
-    console.error("\nShutting down...");
-    for (const [, session] of sessions) {
+    log("INFO", "Shutting down...");
+    for (const [sid, session] of sessions) {
+      log("INFO", `Closing session ${sid}`);
       session.transport.close();
       session.server.close();
     }
     httpServer.close(() => {
       closeDb();
-      console.error("Server stopped.");
+      log("INFO", "Server stopped.");
       process.exit(0);
     });
     setTimeout(() => process.exit(1), 5000);
@@ -168,29 +234,8 @@ async function runHTTP(): Promise<void> {
   process.on("SIGTERM", shutdown);
 }
 
-// --- stdio transport ---
-async function runStdio(): Promise<void> {
-  const server = createServer();
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  console.error("vpc-sync-mcp-server running on stdio");
-
-  process.on("SIGINT", () => {
-    closeDb();
-    process.exit(0);
-  });
-}
-
 // --- Main ---
-const transport = process.env.TRANSPORT || "http";
-if (transport === "stdio") {
-  runStdio().catch((error) => {
-    console.error("Server error:", error);
-    process.exit(1);
-  });
-} else {
-  runHTTP().catch((error) => {
-    console.error("Server error:", error);
-    process.exit(1);
-  });
-}
+runHTTP().catch((error) => {
+  log("ERROR", `Fatal: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+});

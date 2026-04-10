@@ -8,31 +8,27 @@ import type { DirEntry } from "../types.js";
  * Prevents directory traversal attacks.
  */
 export function validatePath(inputPath: string): string {
+  // Reject paths with ".." before resolving
+  if (inputPath.includes("..")) {
+    throw new Error("Path traversal ('..') is not allowed.");
+  }
+
   const resolved = resolve(inputPath);
   const base = resolve(ALLOWED_BASE_DIR);
 
-  if (!resolved.startsWith(base + "/") && resolved !== base) {
+  if (resolved !== base && !resolved.startsWith(base + "/")) {
     throw new Error(
-      `Path '${inputPath}' is outside allowed directory '${ALLOWED_BASE_DIR}'. ` +
-        `All file operations must be within the base directory.`
+      `Path '${inputPath}' is outside allowed directory '${ALLOWED_BASE_DIR}'.`,
     );
-  }
-
-  // Extra check: reject paths with ".." components even if resolve handled them
-  if (inputPath.includes("..")) {
-    throw new Error(`Path traversal ('..') is not allowed.`);
   }
 
   return resolved;
 }
 
-/**
- * Read a file from the VPC filesystem.
- */
 export async function readVpcFile(
   path: string,
   maxSizeKb: number,
-  encoding: "utf8" | "base64"
+  encoding: "utf8" | "base64",
 ): Promise<{ content: string; sizeBytes: number }> {
   const safePath = validatePath(path);
   const clampedMax = Math.min(maxSizeKb, MAX_FILE_SIZE_KB);
@@ -43,8 +39,7 @@ export async function readVpcFile(
   }
   if (stats.size > clampedMax * 1024) {
     throw new Error(
-      `File is ${Math.round(stats.size / 1024)}KB, exceeds max ${clampedMax}KB. ` +
-        `Increase max_size_kb (up to ${MAX_FILE_SIZE_KB}) or read a smaller file.`
+      `File is ${Math.round(stats.size / 1024)}KB, exceeds max ${clampedMax}KB.`,
     );
   }
 
@@ -55,14 +50,11 @@ export async function readVpcFile(
   return { content, sizeBytes: stats.size };
 }
 
-/**
- * Write a file to the VPC filesystem.
- */
 export async function writeVpcFile(
   path: string,
   content: string,
   encoding: "utf8" | "base64",
-  createDirs: boolean
+  createDirs: boolean,
 ): Promise<{ sizeBytes: number }> {
   const safePath = validatePath(path);
 
@@ -79,18 +71,14 @@ export async function writeVpcFile(
   return { sizeBytes: buf.length };
 }
 
-/**
- * List directory contents.
- */
 export async function listDirectory(
   path: string,
   recursive: boolean,
   maxDepth: number,
-  pattern?: string
+  pattern?: string,
 ): Promise<DirEntry[]> {
   const safePath = validatePath(path);
   const entries: DirEntry[] = [];
-
   await walkDir(safePath, entries, 0, maxDepth, recursive, pattern);
   return entries;
 }
@@ -101,26 +89,22 @@ async function walkDir(
   depth: number,
   maxDepth: number,
   recursive: boolean,
-  pattern?: string
+  pattern?: string,
 ): Promise<void> {
   if (depth > maxDepth) return;
 
   const items = await readdir(dirPath, { withFileTypes: true });
 
   for (const item of items) {
-    // Skip hidden files
     if (item.name.startsWith(".")) continue;
 
     const fullPath = join(dirPath, item.name);
 
-    // Glob-style pattern matching (simple)
     if (pattern) {
       const regex = new RegExp(
-        "^" + pattern.replace(/\*/g, ".*").replace(/\?/g, ".") + "$"
+        "^" + pattern.replace(/\*/g, ".*").replace(/\?/g, ".") + "$",
       );
-      if (!regex.test(item.name)) {
-        if (!item.isDirectory()) continue;
-      }
+      if (!regex.test(item.name) && !item.isDirectory()) continue;
     }
 
     try {

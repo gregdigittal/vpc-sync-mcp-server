@@ -4,7 +4,7 @@ import type { ProjectRecord, PromptRecord } from "../types.js";
 
 let db: Database.Database;
 
-export function getDb(): Database.Database {
+function getDb(): Database.Database {
   if (!db) {
     db = new Database(DB_PATH);
     db.pragma("journal_mode = WAL");
@@ -58,7 +58,7 @@ function initSchema(): void {
 export function upsertProject(
   projectId: string,
   description?: string | null,
-  contextJson?: string | null
+  contextJson?: string | null,
 ): ProjectRecord {
   const d = getDb();
   const existing = d
@@ -71,12 +71,12 @@ export function upsertProject(
         description = COALESCE(?, description),
         context_json = COALESCE(?, context_json),
         updated_at = datetime('now')
-      WHERE project_id = ?`
+      WHERE project_id = ?`,
     ).run(description ?? null, contextJson ?? null, projectId);
   } else {
     d.prepare(
       `INSERT INTO projects (project_id, description, context_json)
-       VALUES (?, ?, ?)`
+       VALUES (?, ?, ?)`,
     ).run(projectId, description ?? null, contextJson ?? null);
   }
 
@@ -93,7 +93,7 @@ export function getProject(projectId: string): ProjectRecord | undefined {
 
 export function listProjects(
   limit: number,
-  offset: number
+  offset: number,
 ): { projects: ProjectRecord[]; total: number } {
   const d = getDb();
   const total = (
@@ -105,13 +105,30 @@ export function listProjects(
   return { projects, total };
 }
 
+export function getPromptCountForProject(projectId: string): number {
+  return (
+    getDb()
+      .prepare("SELECT COUNT(*) as cnt FROM prompts WHERE project_id = ?")
+      .get(projectId) as { cnt: number }
+  ).cnt;
+}
+
 // --- Prompt helpers ---
 
-export function insertPrompt(prompt: Omit<PromptRecord, "created_at" | "updated_at" | "completed_at" | "result_summary" | "logs_json" | "output_files_json">): PromptRecord {
+export function insertPrompt(prompt: {
+  prompt_id: string;
+  project_id: string;
+  prompt_name: string;
+  content: string;
+  priority: string;
+  status: string;
+  target_session: string | null;
+  metadata_json: string | null;
+}): PromptRecord {
   const d = getDb();
   d.prepare(
     `INSERT INTO prompts (prompt_id, project_id, prompt_name, content, priority, status, target_session, metadata_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     prompt.prompt_id,
     prompt.project_id,
@@ -120,7 +137,7 @@ export function insertPrompt(prompt: Omit<PromptRecord, "created_at" | "updated_
     prompt.priority,
     prompt.status,
     prompt.target_session,
-    prompt.metadata_json
+    prompt.metadata_json,
   );
   return d
     .prepare("SELECT * FROM prompts WHERE prompt_id = ?")
@@ -136,7 +153,7 @@ export function getPrompt(promptId: string): PromptRecord | undefined {
 export function getLatestPrompt(projectId: string): PromptRecord | undefined {
   return getDb()
     .prepare(
-      "SELECT * FROM prompts WHERE project_id = ? ORDER BY created_at DESC LIMIT 1"
+      "SELECT * FROM prompts WHERE project_id = ? ORDER BY created_at DESC LIMIT 1",
     )
     .get(projectId) as PromptRecord | undefined;
 }
@@ -146,7 +163,7 @@ export function listPrompts(
   status: string | null,
   tags: string[] | null,
   limit: number,
-  offset: number
+  offset: number,
 ): { prompts: PromptRecord[]; total: number } {
   const d = getDb();
   const conditions: string[] = [];
@@ -171,11 +188,10 @@ export function listPrompts(
 
   let rows = d
     .prepare(
-      `SELECT * FROM prompts ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`
+      `SELECT * FROM prompts ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`,
     )
     .all(...params, limit, offset) as PromptRecord[];
 
-  // Filter by tags in application layer (JSON field)
   if (tags && tags.length > 0) {
     rows = rows.filter((row) => {
       if (!row.metadata_json) return false;
@@ -189,35 +205,6 @@ export function listPrompts(
   }
 
   return { prompts: rows, total };
-}
-
-export function updatePromptStatus(
-  promptId: string,
-  status: string,
-  resultSummary?: string,
-  logsJson?: string,
-  outputFilesJson?: string
-): void {
-  const d = getDb();
-  d.prepare(
-    `UPDATE prompts SET
-      status = ?,
-      result_summary = COALESCE(?, result_summary),
-      logs_json = COALESCE(?, logs_json),
-      output_files_json = COALESCE(?, output_files_json),
-      completed_at = CASE WHEN ? IN ('completed', 'failed') THEN datetime('now') ELSE completed_at END,
-      updated_at = datetime('now')
-    WHERE prompt_id = ?`
-  ).run(status, resultSummary ?? null, logsJson ?? null, outputFilesJson ?? null, status, promptId);
-}
-
-export function getPromptCountForProject(projectId: string): number {
-  const d = getDb();
-  return (
-    d
-      .prepare("SELECT COUNT(*) as cnt FROM prompts WHERE project_id = ?")
-      .get(projectId) as { cnt: number }
-  ).cnt;
 }
 
 export function getRecentPrompts(limit: number): PromptRecord[] {

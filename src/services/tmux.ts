@@ -4,11 +4,8 @@ import type { TmuxSession } from "../types.js";
 
 const execFileAsync = promisify(execFile);
 
-/**
- * List all tmux sessions with metadata.
- */
 export async function listTmuxSessions(
-  filter?: string
+  filter?: string,
 ): Promise<TmuxSession[]> {
   try {
     const { stdout } = await execFileAsync("tmux", [
@@ -22,10 +19,8 @@ export async function listTmuxSessions(
     for (const line of stdout.trim().split("\n")) {
       if (!line.trim()) continue;
       const [name, created, attached, windows] = line.split("\t");
-
       if (filter && !name.includes(filter)) continue;
 
-      // Get pane count for this session
       let panes = 1;
       try {
         const { stdout: paneOut } = await execFileAsync("tmux", [
@@ -59,13 +54,10 @@ export async function listTmuxSessions(
   }
 }
 
-/**
- * Capture scrollback buffer content from a tmux pane.
- */
 export async function captureTmuxPane(
   sessionName: string,
   paneIndex: number,
-  historyLines: number
+  historyLines: number,
 ): Promise<string> {
   try {
     const target = `${sessionName}:.${paneIndex}`;
@@ -81,20 +73,16 @@ export async function captureTmuxPane(
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `Failed to capture pane ${sessionName}:${paneIndex}: ${msg}`
+      `Failed to capture pane ${sessionName}:${paneIndex}: ${msg}`,
     );
   }
 }
 
-/**
- * Send text to a tmux pane. Uses send-keys for safety.
- * Input is sanitized to prevent shell injection.
- */
 export async function sendToTmuxPane(
   sessionName: string,
   paneIndex: number,
   text: string,
-  pressEnter: boolean
+  pressEnter: boolean,
 ): Promise<void> {
   // Sanitize: strip control characters except standard whitespace
   const sanitized = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");

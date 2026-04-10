@@ -1,5 +1,3 @@
-// Type definitions for vpc-sync-mcp-server
-
 export interface ProjectContext {
   description: string;
   requirements: string[];
@@ -47,28 +45,4 @@ export interface DirEntry {
   type: "file" | "dir";
   size: number;
   modified: string;
-}
-
-export enum Priority {
-  IMMEDIATE = "immediate",
-  QUEUED = "queued",
-  REFERENCE = "reference",
-}
-
-export enum PromptStatus {
-  PENDING = "pending",
-  RUNNING = "running",
-  COMPLETED = "completed",
-  FAILED = "failed",
-  ALL = "all",
-}
-
-export enum SyncDirection {
-  PUSH = "push",
-  PULL = "pull",
-}
-
-export enum FileEncoding {
-  UTF8 = "utf8",
-  BASE64 = "base64",
 }

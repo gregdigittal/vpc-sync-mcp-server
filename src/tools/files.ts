@@ -10,26 +10,19 @@ import {
   writeVpcFile,
   listDirectory,
 } from "../services/filesystem.js";
+import { logTool, logToolResult } from "../log.js";
 
 type ReadFileInput = z.infer<typeof ReadFileSchema>;
 type WriteFileInput = z.infer<typeof WriteFileSchema>;
 type ListDirInput = z.infer<typeof ListDirSchema>;
 
 export function registerFileTools(server: McpServer): void {
-  // --- vpc_read_file ---
   server.registerTool(
     "vpc_read_file",
     {
       title: "Read VPC File",
-      description: `Read a file from the VPC filesystem. All paths must be within the configured base directory. Use for pulling code, configs, or outputs back to local Claude.
-
-Args:
-  - path (string): Absolute path on VPC
-  - max_size_kb (number): Max file size in KB (default: 500, max: 5000)
-  - encoding (enum): "utf8" or "base64" (default: "utf8")
-
-Returns:
-  - path, content, size_bytes, encoding`,
+      description:
+        "Read a file from the VPC filesystem. All paths must be within the configured base directory.",
       inputSchema: ReadFileSchema,
       annotations: {
         readOnlyHint: true,
@@ -39,41 +32,43 @@ Returns:
       },
     },
     async (params: ReadFileInput) => {
-      const { content, sizeBytes } = await readVpcFile(
-        params.path,
-        params.max_size_kb,
-        params.encoding
-      );
+      logTool("vpc_read_file", { path: params.path, encoding: params.encoding });
 
-      const output = {
-        path: params.path,
-        content,
-        size_bytes: sizeBytes,
-        encoding: params.encoding,
-      };
+      try {
+        const { content, sizeBytes } = await readVpcFile(
+          params.path,
+          params.max_size_kb,
+          params.encoding,
+        );
 
-      return {
-        content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }],
-        structuredContent: output,
-      };
-    }
+        const output = {
+          path: params.path,
+          content,
+          size_bytes: sizeBytes,
+          encoding: params.encoding,
+        };
+
+        logToolResult("vpc_read_file", true, `${sizeBytes} bytes`);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }],
+        };
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : String(error);
+        logToolResult("vpc_read_file", false, msg);
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `Error: ${msg}` }],
+        };
+      }
+    },
   );
 
-  // --- vpc_write_file ---
   server.registerTool(
     "vpc_write_file",
     {
       title: "Write VPC File",
-      description: `Write a file to the VPC filesystem. All paths must be within the configured base directory. Use for pushing scripts, configs, or prompts.
-
-Args:
-  - path (string): Absolute path to write
-  - content (string): File content
-  - encoding (enum): "utf8" or "base64" (default: "utf8")
-  - create_dirs (boolean): Create parent directories if missing (default: true)
-
-Returns:
-  - path, size_bytes, status: "written"`,
+      description:
+        "Write a file to the VPC filesystem. All paths must be within the configured base directory.",
       inputSchema: WriteFileSchema,
       annotations: {
         readOnlyHint: false,
@@ -83,41 +78,43 @@ Returns:
       },
     },
     async (params: WriteFileInput) => {
-      const { sizeBytes } = await writeVpcFile(
-        params.path,
-        params.content,
-        params.encoding,
-        params.create_dirs
-      );
+      logTool("vpc_write_file", { path: params.path, encoding: params.encoding });
 
-      const output = {
-        path: params.path,
-        size_bytes: sizeBytes,
-        status: "written" as const,
-      };
+      try {
+        const { sizeBytes } = await writeVpcFile(
+          params.path,
+          params.content,
+          params.encoding,
+          params.create_dirs,
+        );
 
-      return {
-        content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }],
-        structuredContent: output,
-      };
-    }
+        const output = {
+          path: params.path,
+          size_bytes: sizeBytes,
+          status: "written" as const,
+        };
+
+        logToolResult("vpc_write_file", true, `${sizeBytes} bytes`);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }],
+        };
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : String(error);
+        logToolResult("vpc_write_file", false, msg);
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `Error: ${msg}` }],
+        };
+      }
+    },
   );
 
-  // --- vpc_list_dir ---
   server.registerTool(
     "vpc_list_dir",
     {
       title: "List VPC Directory",
-      description: `List directory contents on the VPC filesystem. All paths must be within the configured base directory.
-
-Args:
-  - path (string): Directory path
-  - recursive (boolean): Recurse into subdirectories (default: false)
-  - max_depth (number): Max recursion depth (default: 2, max: 10)
-  - pattern (string?): Glob-style filter (e.g. "*.ts")
-
-Returns:
-  - path, entries: array of { name, type, size, modified }`,
+      description:
+        "List directory contents on the VPC filesystem. All paths must be within the configured base directory.",
       inputSchema: ListDirSchema,
       annotations: {
         readOnlyHint: true,
@@ -127,22 +124,30 @@ Returns:
       },
     },
     async (params: ListDirInput) => {
-      const entries = await listDirectory(
-        params.path,
-        params.recursive,
-        params.max_depth,
-        params.pattern
-      );
+      logTool("vpc_list_dir", { path: params.path, recursive: params.recursive });
 
-      const output = {
-        path: params.path,
-        entries,
-      };
+      try {
+        const entries = await listDirectory(
+          params.path,
+          params.recursive,
+          params.max_depth,
+          params.pattern,
+        );
 
-      return {
-        content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }],
-        structuredContent: output,
-      };
-    }
+        const output = { path: params.path, entries };
+
+        logToolResult("vpc_list_dir", true, `entries=${entries.length}`);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }],
+        };
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : String(error);
+        logToolResult("vpc_list_dir", false, msg);
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `Error: ${msg}` }],
+        };
+      }
+    },
   );
 }
